@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PHPUnit config for the moonrise/laravel runtime package: unit tests run without a database or network. -->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/bootstrap.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache"
+         failOnRisky="true"
+         failOnWarning="true">
+    <testsuites>
+        <testsuite name="Runtime">
+            <directory>tests</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+    <php>
+        <!-- No test may reach AWS with the developer's own settings (tests/bootstrap.php also turns off instance metadata; TestsCannotReachAwsTest trips if this goes). -->
+        <env name="AWS_CONFIG_FILE" value="/dev/null" force="true"/>
+        <env name="AWS_SHARED_CREDENTIALS_FILE" value="/dev/null" force="true"/>
+    </php>
+</phpunit>

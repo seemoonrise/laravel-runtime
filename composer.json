@@ -1,0 +1,56 @@
+{
+    "name": "moonrise/laravel",
+    "description": "Runtime glue for Laravel apps deployed with Moonrise: queue placement routing, edge origin checks and worker draining.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "async-aws/core": "^1.30",
+        "async-aws/s3": "^3.0",
+        "async-aws/ssm": "^2.4",
+        "illuminate/auth": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/queue": "^12.0|^13.0",
+        "illuminate/routing": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0"
+    },
+    "require-dev": {
+        "aws/aws-sdk-php": "^3.401",
+        "bref/laravel-bridge": "^3.1",
+        "brianium/paratest": "^7.20",
+        "laravel/horizon": "^5.41",
+        "laravel/pint": "^1.32",
+        "league/flysystem-aws-s3-v3": "^3.0",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.5|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Moonrise\\Runtime\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Moonrise\\Runtime\\Tests\\": "tests/"
+        }
+    },
+    "bin": [
+        "bin/moonrise-env",
+        "bin/moonrise-worker"
+    ],
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Moonrise\\Runtime\\MoonriseServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "suggest": {
+        "bref/laravel-bridge": "Required on Lambda: Moonrise\\Runtime\\Lambda\\QueueHandler extends its SQS handler."
+    }
+}

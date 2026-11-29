@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The worker task's command (the image runs it as `moonrise-env exec -- moonrise-worker`). Order matters:
+#   1. check this release was not already replaced (a preflight, retried); if it was, stop. Protection is not taken
+#      here: it is activity-based (M3-D15), and a consumer cannot pop until the drain loop has ECS-confirmed
+#      protection (ProtectedPop), so MOONRISE_REQUIRE_PROTECTION is retired;
+#   2. start `php artisan moonrise:work` as the leader of its own process group and record its pid; it becomes
+#      Horizon or queue:work in place (MOONRISE_PROCESS_MANAGER), so the pid is the worker's, and the drain loop can
+#      SIGTERM it and watch the whole group (Horizon's master can exit before its workers do);
+#   3. run the drain loop and exit with its code: 0 once the task has retired or a stop asked for has finished, 1 if
+#      the worker died while serving with no stop asked for.
+# ECS stopping the task (SIGTERM, or SIGINT) is recorded first (MOONRISE_STATE_PATH/stop-requested, which the drain loop
+# reads), then passed to the worker, which finishes what it holds; the drain loop then sees it go and exits 0.
+# MOONRISE_WORKER_ENTRYPOINT=1 tells the worker's processes they run here (readiness round trip, job lines, the
+# protection gate), and the state an earlier worker left in MOONRISE_STATE_PATH is cleared first. Polls instead of `wait -n` so it behaves the same
+# on any bash (the tests run on macOS's bash 3.2). Moved from spike/m0/docker/worker-entrypoint.sh, which stays frozen.
+set -uo pipefail
+
+export MOONRISE_WORKER_ENTRYPOINT=1
+export MOONRISE_STATE_PATH="${MOONRISE_STATE_PATH:-/tmp/moonrise}"
+export MOONRISE_WORKER_PID_FILE="${MOONRISE_WORKER_PID_FILE:-$MOONRISE_STATE_PATH/worker.pid}"
+mkdir -p "$MOONRISE_STATE_PATH" "$(dirname "$MOONRISE_WORKER_PID_FILE")"
+# Nothing an earlier worker left counts: its readiness, its recorded protection (the drain loop records afresh what
+# ECS confirms), its wants, a stop it was asked for. Busy-marker flocks die with their processes.
+rm -f -- "${MOONRISE_STATE_PATH:?}/consumer-ready" "${MOONRISE_STATE_PATH:?}/gate.json" "${MOONRISE_STATE_PATH:?}/last-activity" "${MOONRISE_STATE_PATH:?}/stop-requested"
+rm -rf -- "${MOONRISE_STATE_PATH:?}/want"
+
+stop_marker="$MOONRISE_STATE_PATH/stop-requested"
+worker_pid=""
+
+stop_worker() {
+    [ -n "$worker_pid" ] && kill -TERM "$worker_pid" 2>/dev/null
+    return 0
+}
+
+# A stop asked for, from the very start (a stop during the preflight is not lost): record it where the drain loop looks
+# (StopRequest::MARKER) before the worker hears of it, so the worker's exit reads as a clean stop, then pass it on.
+stop_requested() {
+    if ! : > "$stop_marker"; then
+        echo "moonrise-worker: could not record the stop in $stop_marker; the drain loop may report the worker's exit as a failure" >&2
+    fi
+    if [ -n "$worker_pid" ]; then
+        echo "moonrise-worker: asked to stop (SIG$1); passing it on to the worker" >&2
+    else
+        echo "moonrise-worker: asked to stop (SIG$1); no worker yet (one starting now is told by the drain loop)" >&2
+    fi
+    stop_worker
+}
+trap 'stop_requested TERM' TERM
+trap 'stop_requested INT' INT
+
+# `moonrise:drain --once` exits 0 when this release may serve, 3 when a newer release is already live (this task
+# must not start at all), 1 when the check failed (retried a few times).
+preflight_status=1
+for attempt in 1 2 3; do
+    [ -e "$stop_marker" ] && break
+    php artisan moonrise:drain --once
+    preflight_status=$?
+    [ "$preflight_status" -ne 1 ] && break
+    [ -e "$stop_marker" ] && break
+    [ "$attempt" -lt 3 ] && sleep "${MOONRISE_PREFLIGHT_RETRY_SECONDS:-5}"
+done
+
+if [ "$preflight_status" -eq 3 ]; then
+    echo "moonrise-worker: this release has already been replaced; not starting the worker" >&2
+    exit 0
+fi
+
+if [ -e "$stop_marker" ]; then
+    echo "moonrise-worker: asked to stop before the worker started; not starting it" >&2
+    exit 0
+fi
+
+# The check still failed: start anyway. The drain loop retires the task if it was replaced, and until then the
+# protection gate keeps the worker from taking a job without ECS protection.
+if [ "$preflight_status" -ne 0 ]; then
+    echo "moonrise-worker: could not check whether this release was replaced; starting, the drain loop will check again" >&2
+fi
+
+set -m
+php artisan moonrise:work &
+worker_pid=$!
+set +m
+echo "$worker_pid" > "$MOONRISE_WORKER_PID_FILE"
+
+php artisan moonrise:drain &
+drain_pid=$!
+
+
+while kill -0 "$drain_pid" 2>/dev/null; do
+    sleep 1
+done
+
+status=0
+wait "$drain_pid" || status=$?
+
+stop_worker
+worker_status=0
+wait "$worker_pid" 2>/dev/null || worker_status=$?
+wait 2>/dev/null
+if [ -e "$stop_marker" ]; then
+    echo "moonrise-worker: stopped as asked (the worker exited $worker_status, the drain loop $status)" >&2
+fi
+exit "$status"

@@ -1,0 +1,27 @@
+#!/usr/bin/env php
+<?php
+
+// moonrise-env exec -- <command> [arguments...]: loads the environment's config bundle from SSM into the process
+// environment, then replaces itself with the command (M3-D8). See src/Config/MoonriseEnv.php.
+
+use Moonrise\Runtime\Config\ConfigCache;
+use Moonrise\Runtime\Config\MoonriseEnv;
+use Moonrise\Runtime\Config\VariableList;
+use Moonrise\Runtime\Process\ProcessReplacement;
+
+$autoloaders = [
+    $_composer_autoload_path ?? null,
+    __DIR__.'/../vendor/autoload.php',
+    __DIR__.'/../../../autoload.php',
+];
+
+foreach (array_filter($autoloaders) as $autoloader) {
+    if (is_file($autoloader)) {
+        require $autoloader;
+        break;
+    }
+}
+
+$moonriseEnv = new MoonriseEnv(VariableList::shared(), new ConfigCache((string) getcwd()), new ProcessReplacement);
+
+exit($moonriseEnv->run(array_slice($argv, 1), getenv()));

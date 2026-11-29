@@ -1,0 +1,58 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "moonrise-variables.schema.json",
+    "title": "Moonrise's reserved environment names",
+    "description": "The format of moonrise-variables.json (M3-D9). Readers: the runtime loader (packages/runtime/src/Config/VariableList.php), the control plane's save (VariableNamePolicy) and the compiler (MoonriseVariables). A name not covered by any entry is the app's own. Matching is case-sensitive. An exact entry wins over a pattern; no name is listed twice.",
+    "type": "object",
+    "required": ["version", "variables"],
+    "properties": {
+        "$schema": { "type": "string" },
+        "description": { "type": "string" },
+        "version": {
+            "description": "The format version. Readers refuse any other version.",
+            "const": 1
+        },
+        "variables": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/entry" }
+        }
+    },
+    "additionalProperties": false,
+    "$defs": {
+        "entry": {
+            "type": "object",
+            "required": ["name", "category", "setBy", "reason"],
+            "additionalProperties": false,
+            "properties": {
+                "name": {
+                    "description": "An exact environment name, or a pattern in which each '*' matches any run of letters, digits and underscores, including none ('MOONRISE_*', 'SQS_*_QUEUE'). As a regex: replace each '*' with [A-Za-z0-9_]* and anchor both ends.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_*][A-Za-z0-9_*]*$"
+                },
+                "category": {
+                    "description": "always: refused at save and refused in a config bundle by the loader. managed-database: refused at save while the environment's database is managed. managed-cache: refused at save while the environment's cache is managed. managed-bucket: refused at save while the environment's default bucket is managed (M6-D1). managed-reverb: refused at save while Moonrise runs the environment's Reverb (M6-D4). overridable: Moonrise sets a default; a saved value replaces it and the compiler leaves its own out. routed-queues: Moonrise sets it while the spec routes any queue (M5-D2); refused at save while it does.",
+                    "enum": ["always", "managed-database", "managed-cache", "managed-bucket", "managed-reverb", "overridable", "routed-queues"]
+                },
+                "setBy": {
+                    "description": "Who sets or reads the name, for people reading the list: compiler (the control plane's compiled task definitions and functions), workload-modules (the OpenTofu workload modules), runtime (moonrise-env and moonrise-worker), ecs, lambda, os, image (Moonrise's container or Lambda images), aws-sdks (AWS SDKs read it, so it would steer Moonrise's own AWS calls).",
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "enum": ["compiler", "workload-modules", "runtime", "ecs", "lambda", "os", "image", "aws-sdks"] }
+                },
+                "reason": {
+                    "description": "One sentence: why an app may not take the name freely.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "values": {
+                    "description": "Optional (R42-RD-1): the only values the name may take, wherever the app sets it. The loader refuses a config bundle whose value is not listed only while Moonrise manages the store (its environment already holds another name of the category, which the compiler writes only then), and the control plane's save refuses it while Moonrise manages the resource the category names; otherwise any value passes. On a managed-cache name it also says the name may be saved while the cache is managed, with one of these values (a saved value replaces Moonrise's, as an overridable name does); without it a managed-cache name is refused for any value. Readers refuse an empty list, a duplicate and an empty text.",
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                }
+            }
+        }
+    }
+}

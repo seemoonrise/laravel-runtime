@@ -42,21 +42,47 @@ nothing to register.
 
 Everything below is registered by the package's service provider (`MoonriseServiceProvider`), which Laravel discovers.
 
-**In every app, on Moonrise or not**
+### What the package changes with no Moonrise setting
+
+Three of these replace Laravel's own queue pieces. They look for no Moonrise setting and no AWS, so an app that
+installs the package while it is still hosted elsewhere gets them too:
+
+- **Failed jobs.** When failed jobs are kept in the database with uuids (`queue.failed.driver` is `database-uuids`,
+  which is Laravel's default), Laravel's failed-job provider is replaced by the package's subclass. It keeps one row
+  per job: the same failure recorded twice stays one row (Laravel's own would stop with a duplicate-key error), and
+  a retried job that fails again replaces its row, keeping its uuid. A new failure is written without first locking
+  its neighbours in the table, so failures landing at the same moment do not block each other. An app's own subclass
+  of Laravel's database-uuids provider is replaced as well.
+- **Batches.** Laravel's database batch repository is replaced by the package's subclass, and every batch it hands
+  out (from `Bus::batch()`, `Bus::findBatch()` or a job's `batch()`) is the package's `Batch` subclass. A job's
+  failure counts once in its batch. A failure of a job the batch has already counted (the same failure delivered
+  again, or a job retried with `queue:retry-batch` that fails again) changes nothing and runs no callback: no cancel,
+  progress, failure, catch or finally. Laravel's own counts it again and, in a batch that allows failures, runs the
+  progress and failure callbacks again. So a batch callback runs once per job's failure, not once per attempt: work
+  that must happen every time the job is marked failed belongs in the `JobFailed` event or the job's `failed()`
+  method. The
+  package's repository makes its batches with its own factory, so an app's own `BatchFactory` binding is not used, and
+  an app's own subclass of Laravel's database batch repository is replaced as well.
+- **`queue:retry`.** In the console, while failed jobs are kept in `database-uuids`, Laravel's `queue:retry` is
+  replaced by the package's subclass. It pushes each job with a newer retry generation (a `moonriseFailureGeneration`
+  key in the payload) and then forgets the failure only if its row still holds the generation it retried, so a retry
+  that has already failed again keeps its own failure. Its ids, `all`, `--queue`, `--range` and messages are
+  Laravel's.
+
+The rest are registered in every app as well, and each acts only once what it names is there or in use: its
+setting, your own config file, one of its commands, or a queue connection a push goes to:
 
 - Lays your own `config/moonrise.php`, if you have one, over the package's defaults, key by key (unless the configuration is cached).
 - Adds a `moonrise` queue connection and connector when your `config/queue.php` has no connection of that name. Nothing uses it unless a queue setting names it, such as `QUEUE_CONNECTION=moonrise`.
-- Replaces Laravel's database-uuids failed-job provider with a subclass that keeps one row per job and records each retry generation.
-- Replaces Laravel's database batch repository with a subclass that counts each job's failure once.
 - Stamps the logical queue on payloads the `moonrise` router places, and refuses a push to an SQS connection whose payload is over 1 MiB or whose delay is over 900 seconds (SQS's own limits), unless the connection uses Laravel's overflow storage.
 - Reads the queue routes at boot (`MOONRISE_QUEUE_ROUTES`), and stops the boot when they are set but unreadable.
 - Binds the worker, drain and log-line services in the container. They do nothing until a worker or drain command runs.
 - Prepends four HTTP middleware: the release header on the health check, the edge-origin check, the client address taken from CloudFront, and the viewer host. Each does nothing until its setting (a release, an edge secret, a primary domain or a public URL) is present.
 - Registers named database, Redis and filesystem connections from `MOONRISE_DATABASE_*`, `MOONRISE_CACHE_*` and `MOONRISE_BUCKET_*` when those are set (none otherwise), and sends no ACL on uploads to those buckets.
 - Points the Bref queue handler at the app's SQS connection, when `bref/laravel-bridge` is installed.
-- In the console, registers `moonrise:deploy-commands`, `moonrise:drain`, `moonrise:work`, `moonrise:failed-jobs`, `moonrise:dead-letters`, `moonrise:assets:publish`, `moonrise:capabilities` and `moonrise:queue-clear`, and, when the app's failed jobs are in the database-uuids store, replaces `queue:retry` with a version that retries under a new generation.
+- In the console, registers `moonrise:deploy-commands`, `moonrise:drain`, `moonrise:work`, `moonrise:failed-jobs`, `moonrise:dead-letters`, `moonrise:assets:publish`, `moonrise:capabilities` and `moonrise:queue-clear`.
 
-**Only when its setting or environment is present**
+### What the package changes only when its setting is present
 
 - Accepts every key in `APP_PREVIOUS_KEYS` for sessions and signed closures while that is set, and issues with `APP_KEY`.
 - Forces the URL scheme to https (with a primary domain), or the root URL and its scheme (with a public URL only).

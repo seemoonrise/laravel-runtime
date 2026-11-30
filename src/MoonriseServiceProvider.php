@@ -15,7 +15,6 @@ namespace Moonrise\Runtime;
 
 use Bref\LaravelBridge\Queue\QueueHandler as BrefQueueHandler;
 use Illuminate\Auth\AuthManager;
-use Illuminate\Bus\BatchFactory;
 use Illuminate\Bus\DatabaseBatchRepository;
 use Illuminate\Console\Application as ConsoleApplication;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
@@ -75,6 +74,7 @@ use Moonrise\Runtime\Process\ProcessReplacement;
 use Moonrise\Runtime\Process\ReplacesProcess;
 use Moonrise\Runtime\Queue\ActivityListener;
 use Moonrise\Runtime\Queue\GenerationAwareFailedJobProvider;
+use Moonrise\Runtime\Queue\IdempotentBatchFactory;
 use Moonrise\Runtime\Queue\IdempotentBatchRepository;
 use Moonrise\Runtime\Queue\JobLines;
 use Moonrise\Runtime\Queue\LambdaQueueConnection;
@@ -186,7 +186,10 @@ final class MoonriseServiceProvider extends ServiceProvider
         });
     }
 
-    /** Each job's failure counts once in its batch, however often a failure of it is delivered. */
+    /**
+     * Each job's failure counts once in its batch, however often a failure of it is delivered, and fires the batch's
+     * callbacks only the first time: the repository's own factory makes every Batch it hands out.
+     */
     private function countBatchFailuresOnce(): void
     {
         $this->app->extend(DatabaseBatchRepository::class, function (mixed $repository, $app): mixed {
@@ -195,7 +198,7 @@ final class MoonriseServiceProvider extends ServiceProvider
             }
 
             return new IdempotentBatchRepository(
-                $app->make(BatchFactory::class),
+                $app->make(IdempotentBatchFactory::class),
                 $app->make('db')->connection($app['config']->get('queue.batching.database')),
                 $app['config']->get('queue.batching.table', 'job_batches'),
             );

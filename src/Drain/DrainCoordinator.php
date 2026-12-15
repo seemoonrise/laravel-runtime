@@ -13,6 +13,10 @@
 //     the workers are told once, the gate closes to new pops while ECS protection stays (renewed for a job in flight),
 //     and once they are gone protection is released, best effort, and the state is Stopped, a clean stop. Only workers gone
 //     with no stop asked for are WorkersExited (the code for a worker that died). Retiring, once begun, still wins.
+// ECS may refuse protection with DEPLOYMENT_BLOCKED (the service holds more protected tasks than its desired count,
+// so it is scaling in): that is expected, not an error. No protection is recorded, so no consumer pops, and the want
+// stays for the next tick; the first refusal is logged once (protection-refused), and only one that lasts
+// scale_in_refusal_report_minutes is reported, once, as a stuck scale-in. Every other failure is reported as it comes.
 // While serving it also logs the worker-ready heartbeat once a consumer has reached its backend (ReadinessHeartbeat),
 // and its queues' depths at most once a minute (QueueDepthLine, M5-D14).
 // Fargate kills a container 120 s after asking it to stop, so long jobs (some run for hours) only survive a
@@ -23,6 +27,7 @@ namespace Moonrise\Runtime\Drain;
 use Carbon\CarbonImmutable;
 use Moonrise\Runtime\Drain\Exceptions\LiveReleaseUnknown;
 use Moonrise\Runtime\Drain\Exceptions\TaskProtectionFailed;
+use Moonrise\Runtime\Logging\LogLine;
 use Moonrise\Runtime\Queue\QueueDepthLine;
 
 final class DrainCoordinator
@@ -40,6 +45,12 @@ final class DrainCoordinator
 
     private ?TaskProtectionFailed $unreleasedProtection = null;
 
+    /** When ECS first refused protection with DEPLOYMENT_BLOCKED in the current run of refusals, until a call succeeds. */
+    private ?CarbonImmutable $refusedSince = null;
+
+    /** The current run of refusals lasted past the threshold and was handed to the loop to report. */
+    private bool $refusalReported = false;
+
     /** A release call failed after the gate already said unprotected: retry it. */
     private bool $ecsMayStillProtect = false;
 
@@ -56,6 +67,8 @@ final class DrainCoordinator
         private readonly ?ReadinessHeartbeat $heartbeat = null,
         private readonly ?QueueDepthLine $depth = null,
         private readonly ?StopRequest $stop = null,
+        private readonly ?LogLine $log = null,
+        private readonly int $scaleInStuckAfterMinutes = 10,
     ) {}
 
     /** The entrypoint's check before the workers start: a release already replaced must not start them. */
@@ -131,9 +144,7 @@ final class DrainCoordinator
             return DrainState::ServingIdle;
         }
 
-        $this->protect($now);
-
-        return DrainState::ServingProtected;
+        return $this->protect($now) ? DrainState::ServingProtected : DrainState::ServingIdle;
     }
 
     private function retire(CarbonImmutable $now): DrainState
@@ -196,11 +207,19 @@ final class DrainCoordinator
         }
 
         // A refused renewal (ECS may refuse a stopping task) waits for the next renewal, and is kept to report once.
+        // DEPLOYMENT_BLOCKED is the scale-in that stopped this task: expected, so it is only noted, never kept as a failure.
         $this->protectedAt = $now;
 
         try {
             $this->heldUntil = $this->protection->protect($this->leaseMinutes);
+            $this->refusalCleared();
         } catch (TaskProtectionFailed $failure) {
+            if ($failure->isScaleInRefusal()) {
+                $this->noteScaleInRefusal($now);
+
+                return;
+            }
+
             $this->unreleasedProtection = $failure;
         }
     }
@@ -245,16 +264,34 @@ final class DrainCoordinator
         return $failure;
     }
 
-    /** ECS first; only what it confirmed goes into the gate, and only then may consumers pop. */
-    private function protect(CarbonImmutable $now): void
+    /**
+     * ECS first; only what it confirmed goes into the gate, and only then may consumers pop. A DEPLOYMENT_BLOCKED refusal
+     * (the service is scaling in) is expected: nothing is recorded, the wants stay, and false says so. Any other failure
+     * is thrown.
+     */
+    private function protect(CarbonImmutable $now): bool
     {
-        $until = $this->protection->protect($this->leaseMinutes);
+        try {
+            $until = $this->protection->protect($this->leaseMinutes);
+        } catch (TaskProtectionFailed $failure) {
+            if (! $failure->isScaleInRefusal()) {
+                throw $failure;
+            }
 
+            $this->noteScaleInRefusal($now);
+
+            return false;
+        }
+
+        $this->refusalCleared();
         $this->gate->withExclusiveLock(fn () => $this->gate->recordProtectedUntil($until));
         $this->protectedAt = $now;
         $this->gate->clearWants();
+
+        return true;
     }
 
+    /** A refused renewal leaves protectedAt alone, so it is tried again on the next tick while the protection ECS confirmed still holds. */
     private function renewIfDue(CarbonImmutable $now): void
     {
         $renewalDue = $this->protectedAt === null || $now->greaterThanOrEqualTo($this->protectedAt->addMinutes($this->renewEveryMinutes));
@@ -263,6 +300,35 @@ final class DrainCoordinator
         if ($renewalDue || $marginGone) {
             $this->protect($now);
         }
+    }
+
+    /** One log line for the first refusal of a run; once it has lasted the threshold, one failure for the loop to report. */
+    private function noteScaleInRefusal(CarbonImmutable $now): void
+    {
+        if ($this->refusedSince === null) {
+            $this->refusedSince = $now;
+            $this->log?->write('protection-refused', [
+                'reason' => ProtectionRefusal::DeploymentBlocked->value,
+                'release' => $this->myRelease,
+                'note' => 'ECS is scaling this service in, so this task takes no new work until protection is granted again',
+            ]);
+        }
+
+        if ($this->refusalReported || $this->unreleasedProtection !== null || $now->lessThan($this->refusedSince->addMinutes($this->scaleInStuckAfterMinutes))) {
+            return;
+        }
+
+        $this->refusalReported = true;
+        $this->unreleasedProtection = TaskProtectionFailed::because(
+            ProtectionRefusal::DeploymentBlocked->value." for {$this->scaleInStuckAfterMinutes} minutes: ECS keeps refusing protection because the service is scaling in, so this scale-in looks stuck"
+        );
+    }
+
+    /** ECS granted protection: the next refusal is a new run, logged and timed afresh. */
+    private function refusalCleared(): void
+    {
+        $this->refusedSince = null;
+        $this->refusalReported = false;
     }
 
     /** Under the exclusive lock, so no consumer is between its decision and its busy marker. */

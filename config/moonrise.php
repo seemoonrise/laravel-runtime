@@ -77,6 +77,10 @@ return [
         // A consumer pops only while ECS-confirmed protection has at least this long left.
         'lease_margin_minutes' => (int) env('MOONRISE_LEASE_MARGIN_MINUTES', 5),
 
+        // ECS refusing protection with DEPLOYMENT_BLOCKED means the service is scaling in: expected, logged once and not
+        // reported. One that lasts this many minutes is reported once, because then a scale-in is stuck.
+        'scale_in_refusal_report_minutes' => (int) env('MOONRISE_SCALE_IN_REFUSAL_REPORT_MINUTES', 10),
+
         // ECS protects a task for 1 to 2,880 minutes per call; renewing at half the lease leaves room for a slow tick.
         'lease_minutes' => 60,
         'renew_every_minutes' => 30,

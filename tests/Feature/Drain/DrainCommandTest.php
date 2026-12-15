@@ -6,6 +6,7 @@
 
 namespace Moonrise\Runtime\Tests\Feature\Drain;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Console\Signals;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Sleep;
@@ -48,6 +49,7 @@ final class DrainCommandTest extends TestCase
 
     protected function tearDown(): void
     {
+        CarbonImmutable::setTestNow();
         exec('rm -rf '.escapeshellarg($this->directory));
 
         parent::tearDown();
@@ -297,7 +299,53 @@ final class DrainCommandTest extends TestCase
         Sleep::assertSequence([Sleep::for(1)->seconds()]);
     }
 
-    private function useCoordinatorOnRelease(int $myRelease): void
+    #[Test]
+    public function a_scale_in_refusal_is_not_reported_while_the_loop_keeps_asking(): void
+    {
+        Exceptions::fake();
+        $this->useCoordinatorOnRelease(42);
+        $this->gate->leaveWant();
+        $this->protection->deploymentBlocked = true;
+        $sleeps = 0;
+        Sleep::whenFakingSleep(function () use (&$sleeps): void {
+            if (++$sleeps === 20) {
+                $this->releases->live = 43;
+                $this->workers->running = false;
+            }
+        });
+
+        $this->artisan('moonrise:drain')->assertSuccessful();
+
+        Exceptions::assertNothingReported();
+        $this->assertGreaterThan(5, $this->protection->protectAttempts);
+        $this->assertNull($this->gate->protectedUntil());
+    }
+
+    #[Test]
+    public function a_scale_in_refusal_that_never_clears_is_reported_once_by_the_loop(): void
+    {
+        Exceptions::fake();
+        CarbonImmutable::setTestNow('2026-12-15 21:37:00');
+        $this->useCoordinatorOnRelease(42, scaleInStuckAfterMinutes: 1);
+        $this->gate->leaveWant();
+        $this->protection->deploymentBlocked = true;
+        $sleeps = 0;
+        Sleep::whenFakingSleep(function () use (&$sleeps): void {
+            CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(30));
+
+            if (++$sleeps === 10) {
+                $this->releases->live = 43;
+                $this->workers->running = false;
+            }
+        });
+
+        $this->artisan('moonrise:drain')->assertSuccessful();
+
+        Exceptions::assertReportedCount(1);
+        Exceptions::assertReported(fn (TaskProtectionFailed $failure) => str_contains($failure->getMessage(), 'DEPLOYMENT_BLOCKED'));
+    }
+
+    private function useCoordinatorOnRelease(int $myRelease, int $scaleInStuckAfterMinutes = 10): void
     {
         $stop = new StopRequest($this->directory.'/stop-requested');
         $this->app->instance(StopRequest::class, $stop);
@@ -308,6 +356,7 @@ final class DrainCommandTest extends TestCase
             workers: $this->workers,
             gate: $this->gate,
             stop: $stop,
+            scaleInStuckAfterMinutes: $scaleInStuckAfterMinutes,
         ));
     }
 }

@@ -66,7 +66,7 @@ final readonly class EcsAgentTaskProtection implements TaskProtection
     private function assertApplied(Response $response, bool $wanted): void
     {
         if ($response->json('failure') !== null) {
-            throw TaskProtectionFailed::because((string) $response->json('failure.Reason'));
+            throw TaskProtectionFailed::refusedBy((string) $response->json('failure.Reason'));
         }
 
         if ($response->json('error') !== null) {

@@ -97,20 +97,225 @@ final class DrainCoordinatorTest extends TestCase
     }
 
     #[Test]
-    public function when_ecs_refuses_with_deployment_blocked_the_gate_stays_unprotected_and_the_want_waits(): void
+    public function when_ecs_refuses_with_deployment_blocked_the_gate_stays_unprotected_and_the_want_waits_quietly(): void
     {
         $this->protection->deploymentBlocked = true;
         $this->gate->leaveWant();
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->coordinator(myRelease: 42, log: new LogLine($stream));
+
+        $state = $coordinator->tick($this->now);
+
+        $this->assertSame(DrainState::ServingIdle, $state, 'No protection is held, so the task is idle as far as ECS is concerned.');
+        $this->assertNull($this->gate->protectedUntil());
+        $this->assertTrue($this->gate->hasWants(), 'The want must survive, so protection is asked for again once the refusal clears.');
+        $this->assertNull($coordinator->takeUnreleasedProtection(), 'A scale-in refusal is expected, not an error to report.');
+        $this->assertSame([['moonrise' => 'protection-refused', 'reason' => 'DEPLOYMENT_BLOCKED', 'release' => 42]], $this->loggedLines($stream, only: ['moonrise', 'reason', 'release']));
+    }
+
+    #[Test]
+    public function a_refusal_that_keeps_coming_back_is_logged_once_and_never_reported_within_the_threshold(): void
+    {
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->coordinator(myRelease: 42, log: new LogLine($stream));
+
+        foreach ([0, 1, 2, 60, 300, 599] as $seconds) {
+            $this->assertSame(DrainState::ServingIdle, $this->tickAt($coordinator, $seconds));
+            $this->assertNull($coordinator->takeUnreleasedProtection());
+        }
+
+        $this->assertCount(1, $this->loggedLines($stream));
+        $this->assertSame(6, $this->protection->protectAttempts, 'Every tick still asks, so the task protects the moment ECS stops refusing.');
+        $this->assertNull($this->gate->protectedUntil());
+        $this->assertTrue($this->gate->hasWants());
+    }
+
+    #[Test]
+    public function a_refusal_that_lasts_past_the_threshold_is_reported_exactly_once_as_a_stuck_scale_in(): void
+    {
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $coordinator = $this->coordinator(myRelease: 42);
+        $reports = [];
+
+        foreach ([0, 300, 599, 600, 601, 700, 1200, 3600] as $seconds) {
+            $this->tickAt($coordinator, $seconds);
+
+            if (($failure = $coordinator->takeUnreleasedProtection()) !== null) {
+                $reports[$seconds] = $failure;
+            }
+        }
+
+        $this->assertSame([600], array_keys($reports), 'Reported once, at ten minutes, and never again.');
+        $this->assertNull($reports[600]->refusal, 'The stuck report is an error, so it must not be quiet itself.');
+        $this->assertStringContainsString('DEPLOYMENT_BLOCKED', $reports[600]->getMessage());
+        $this->assertStringContainsString('10 minutes', $reports[600]->getMessage());
+        $this->assertNull($this->gate->protectedUntil());
+    }
+
+    #[Test]
+    public function the_threshold_is_configurable(): void
+    {
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $coordinator = $this->coordinator(myRelease: 42, scaleInStuckAfterMinutes: 2);
+
+        $this->tickAt($coordinator, 0);
+        $this->tickAt($coordinator, 119);
+        $this->assertNull($coordinator->takeUnreleasedProtection());
+
+        $this->tickAt($coordinator, 120);
+        $failure = $coordinator->takeUnreleasedProtection();
+        $this->assertInstanceOf(TaskProtectionFailed::class, $failure);
+        $this->assertStringContainsString('2 minutes', $failure->getMessage());
+    }
+
+    #[Test]
+    public function once_the_refusal_clears_the_want_is_served_and_consumers_may_pop(): void
+    {
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $coordinator = $this->coordinator(myRelease: 42);
+        $this->assertSame(DrainState::ServingIdle, $this->tickAt($coordinator, 0));
+        $this->assertSame(DrainState::ServingIdle, $this->tickAt($coordinator, 1));
+        $this->assertNull($this->gate->protectedUntil());
+
+        $this->protection->deploymentBlocked = false;
+
+        $this->assertSame(DrainState::ServingProtected, $this->tickAt($coordinator, 2));
+        $this->assertTrue($this->now->addSeconds(2)->addMinutes(60)->equalTo($this->gate->protectedUntil()), 'The gate holds the expiry ECS confirmed, so consumers may pop.');
+        $this->assertFalse($this->gate->hasWants());
+        $this->assertNull($coordinator->takeUnreleasedProtection());
+    }
+
+    #[Test]
+    public function a_refusal_that_cleared_starts_the_clock_and_the_log_line_afresh_the_next_time(): void
+    {
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->coordinator(myRelease: 42, log: new LogLine($stream));
+
+        $this->tickAt($coordinator, 0);
+        $this->protection->deploymentBlocked = false;
+        $this->tickAt($coordinator, 1);
+        $this->assertNotNull($this->gate->protectedUntil());
+
+        // Idle past the grace, protection is dropped; a new want meets a new refusal 20 minutes after the first.
+        $this->tickAt($coordinator, 1000);
+        $this->assertNull($this->gate->protectedUntil());
+        $this->protection->deploymentBlocked = true;
+        $this->gate->leaveWant();
+        $this->tickAt($coordinator, 1200);
+        $this->tickAt($coordinator, 1300);
+
+        $this->assertNull($coordinator->takeUnreleasedProtection(), 'The first refusal was long ago and cleared; this one is 100 seconds old.');
+        $this->assertCount(2, $this->loggedLines($stream), 'One line per refusal episode.');
+    }
+
+    #[Test]
+    public function any_other_refusal_reason_still_reaches_the_loop_to_be_reported(): void
+    {
+        $this->protection->refusedWith = 'TASK_NOT_VALID';
+        $this->gate->leaveWant();
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->coordinator(myRelease: 42, log: new LogLine($stream));
 
         try {
-            $this->coordinator(myRelease: 42)->tick($this->now);
-            $this->fail('The refusal should reach the loop, which reports it and ticks again.');
+            $coordinator->tick($this->now);
+            $this->fail('A refusal that is not a scale-in must reach the loop, which reports it.');
         } catch (TaskProtectionFailed $exception) {
-            $this->assertStringContainsString('DEPLOYMENT_BLOCKED', $exception->getMessage());
+            $this->assertNull($exception->refusal);
+            $this->assertStringContainsString('TASK_NOT_VALID', $exception->getMessage());
         }
 
         $this->assertNull($this->gate->protectedUntil());
         $this->assertTrue($this->gate->hasWants());
+        $this->assertSame([], $this->loggedLines($stream), 'No quiet line for an error.');
+    }
+
+    #[Test]
+    public function a_failed_call_that_is_not_a_refusal_still_reaches_the_loop_to_be_reported(): void
+    {
+        $this->protection->failuresToThrow = 1;
+        $this->gate->leaveWant();
+
+        $this->expectException(TaskProtectionFailed::class);
+
+        $this->coordinator(myRelease: 42)->tick($this->now);
+    }
+
+    #[Test]
+    public function a_renewal_refused_with_deployment_blocked_keeps_the_protection_it_has_and_tries_again_next_tick(): void
+    {
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->protectedCoordinator(log: new LogLine($stream));
+        $this->holdBusyMarker();
+        $expiry = $this->gate->protectedUntil();
+        $this->protection->deploymentBlocked = true;
+        $attempts = $this->protection->protectAttempts;
+
+        $this->assertSame(DrainState::ServingProtected, $this->tickAt($coordinator, 31 * 60));
+        $this->assertSame(DrainState::ServingProtected, $this->tickAt($coordinator, 31 * 60 + 15));
+
+        $this->assertTrue($expiry->equalTo($this->gate->protectedUntil()), 'The protection ECS confirmed stays; nothing was extended.');
+        $this->assertSame($attempts + 2, $this->protection->protectAttempts, 'The renewal is retried on every tick while it is overdue.');
+        $this->assertNull($coordinator->takeUnreleasedProtection());
+        $this->assertCount(1, $this->loggedLines($stream));
+
+        $this->protection->deploymentBlocked = false;
+        $this->tickAt($coordinator, 31 * 60 + 30);
+
+        $this->assertTrue($this->now->addSeconds(31 * 60 + 30)->addMinutes(60)->equalTo($this->gate->protectedUntil()));
+    }
+
+    #[Test]
+    public function a_renewal_refused_past_the_threshold_is_reported_once(): void
+    {
+        $coordinator = $this->protectedCoordinator();
+        $this->holdBusyMarker();
+        $this->protection->deploymentBlocked = true;
+        $reports = 0;
+
+        foreach (range(31, 60) as $minute) {
+            $this->tickAt($coordinator, $minute * 60);
+            $reports += $coordinator->takeUnreleasedProtection() === null ? 0 : 1;
+        }
+
+        $this->assertSame(1, $reports);
+    }
+
+    #[Test]
+    public function a_renewal_refused_with_deployment_blocked_while_stopping_is_quiet_too(): void
+    {
+        $stop = $this->stopRequest();
+        $stream = fopen('php://memory', 'w+');
+        $coordinator = $this->protectedCoordinator(stop: $stop, log: new LogLine($stream));
+        $this->holdBusyMarker();
+        $stop->request();
+        $this->assertSame(DrainState::Stopping, $this->tickAt($coordinator, 1));
+        $this->protection->deploymentBlocked = true;
+
+        $this->assertSame(DrainState::Stopping, $this->tickAt($coordinator, 31 * 60));
+
+        $this->assertNull($coordinator->takeUnreleasedProtection(), 'ECS has already asked this task to stop; the refusal changes nothing.');
+        $this->assertCount(1, $this->loggedLines($stream));
+    }
+
+    #[Test]
+    public function a_release_that_is_refused_is_still_an_error(): void
+    {
+        $coordinator = $this->protectedCoordinator();
+        $this->protection->releaseRefusedWith = 'DEPLOYMENT_BLOCKED';
+
+        try {
+            $this->tickAt($coordinator, 31);
+            $this->fail('A refused release is not a refusal of new work and must still reach the loop.');
+        } catch (TaskProtectionFailed $exception) {
+            $this->assertStringContainsString('DEPLOYMENT_BLOCKED', $exception->getMessage());
+        }
     }
 
     #[Test]
@@ -565,9 +770,9 @@ final class DrainCoordinatorTest extends TestCase
     }
 
     /** A coordinator that already holds protection, taken at $this->now because a consumer wanted it. */
-    private function protectedCoordinator(int $myRelease = 42, ?StopRequest $stop = null): DrainCoordinator
+    private function protectedCoordinator(int $myRelease = 42, ?StopRequest $stop = null, ?LogLine $log = null): DrainCoordinator
     {
-        $coordinator = $this->coordinator($myRelease, stop: $stop);
+        $coordinator = $this->coordinator($myRelease, stop: $stop, log: $log);
         $this->gate->leaveWant();
         $this->assertSame(DrainState::ServingProtected, $coordinator->tick($this->now));
 
@@ -617,7 +822,7 @@ final class DrainCoordinatorTest extends TestCase
         return new StopRequest($this->directory.'/stop-requested');
     }
 
-    private function coordinator(int $myRelease, ?ReadinessHeartbeat $heartbeat = null, ?ProtectionGate $gate = null, ?QueueDepthLine $depth = null, ?StopRequest $stop = null): DrainCoordinator
+    private function coordinator(int $myRelease, ?ReadinessHeartbeat $heartbeat = null, ?ProtectionGate $gate = null, ?QueueDepthLine $depth = null, ?StopRequest $stop = null, ?LogLine $log = null, int $scaleInStuckAfterMinutes = 10): DrainCoordinator
     {
         return new DrainCoordinator(
             myRelease: $myRelease,
@@ -632,6 +837,23 @@ final class DrainCoordinatorTest extends TestCase
             heartbeat: $heartbeat,
             depth: $depth,
             stop: $stop,
+            log: $log,
+            scaleInStuckAfterMinutes: $scaleInStuckAfterMinutes,
         );
+    }
+
+    /**
+     * What was logged, one decoded object per line.
+     *
+     * @param  resource  $stream
+     * @param  list<string>|null  $only  keep only these keys of each line
+     * @return list<array<string, mixed>>
+     */
+    private function loggedLines(mixed $stream, ?array $only = null): array
+    {
+        rewind($stream);
+        $lines = array_values(array_filter(explode(PHP_EOL, (string) stream_get_contents($stream))));
+
+        return array_map(fn (string $line): array => $only === null ? json_decode($line, true) : array_intersect_key(json_decode($line, true), array_flip($only)), $lines);
     }
 }

@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use Moonrise\Runtime\Drain\EcsAgentTaskProtection;
 use Moonrise\Runtime\Drain\Exceptions\TaskProtectionFailed;
+use Moonrise\Runtime\Drain\ProtectionRefusal;
 use Moonrise\Runtime\Tests\TestCase;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -98,6 +99,65 @@ final class EcsAgentTaskProtectionTest extends TestCase
         $this->expectExceptionMessage('TASK_NOT_VALID');
 
         $this->client()->protect(60);
+    }
+
+    #[Test]
+    public function a_deployment_blocked_failure_is_a_scale_in_refusal(): void
+    {
+        Http::fake([self::STATE_URL => Http::response([
+            'failure' => ['Arn' => 'arn:aws:ecs:us-east-2:424242424242:task/x', 'Detail' => null, 'Reason' => 'DEPLOYMENT_BLOCKED'],
+        ])]);
+
+        try {
+            $this->client()->protect(60);
+            $this->fail('A refusal must be thrown.');
+        } catch (TaskProtectionFailed $exception) {
+            $this->assertSame(ProtectionRefusal::DeploymentBlocked, $exception->refusal);
+            $this->assertStringContainsString('DEPLOYMENT_BLOCKED', $exception->getMessage());
+        }
+    }
+
+    #[Test]
+    public function a_failure_with_any_other_reason_is_not_a_scale_in_refusal(): void
+    {
+        Http::fake([self::STATE_URL => Http::response([
+            'failure' => ['Arn' => 'arn:aws:ecs:us-east-2:424242424242:task/x', 'Detail' => null, 'Reason' => 'TASK_NOT_VALID'],
+        ])]);
+
+        try {
+            $this->client()->protect(60);
+            $this->fail('A failure must be thrown.');
+        } catch (TaskProtectionFailed $exception) {
+            $this->assertNull($exception->refusal);
+        }
+    }
+
+    #[Test]
+    #[TestWith(['error object', ['error' => ['Code' => 'DEPLOYMENT_BLOCKED', 'Message' => 'x']], 400])]
+    #[TestWith(['bare HTTP error', [], 500])]
+    public function errors_that_are_not_a_failure_reason_are_never_a_scale_in_refusal(string $why, array $body, int $status): void
+    {
+        Http::fake([self::STATE_URL => Http::response($body, $status)]);
+
+        try {
+            $this->client()->protect(60);
+            $this->fail("{$why} must be thrown.");
+        } catch (TaskProtectionFailed $exception) {
+            $this->assertNull($exception->refusal);
+        }
+    }
+
+    #[Test]
+    public function an_unreachable_agent_is_never_a_scale_in_refusal(): void
+    {
+        Http::fake(fn () => throw new ConnectionException('DEPLOYMENT_BLOCKED'));
+
+        try {
+            $this->client()->protect(60);
+            $this->fail('A connection error must be thrown.');
+        } catch (TaskProtectionFailed $exception) {
+            $this->assertNull($exception->refusal);
+        }
     }
 
     #[Test]

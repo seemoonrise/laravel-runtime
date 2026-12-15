@@ -1,7 +1,7 @@
 <?php
 
 // Test double: records every protect() lease length and every release(), and can fail like the ECS agent (a few
-// throttled calls, or every call while a deployment blocks protection). Each call can run a hook first, so a test can
+// throttled calls, every call while a deployment blocks protection, or every call refused for a named reason). Each call can run a hook first, so a test can
 // see what the gate said at that moment.
 
 namespace Moonrise\Runtime\Tests\Support\Drain;
@@ -27,6 +27,12 @@ final class FakeTaskProtection implements TaskProtection
 
     public bool $deploymentBlocked = false;
 
+    /** @var string|null every protect() is refused with this failure.Reason */
+    public ?string $refusedWith = null;
+
+    /** @var string|null every release() is refused with this failure.Reason */
+    public ?string $releaseRefusedWith = null;
+
     /** @var Closure(string): void|null called with "protect" or "release" before the call takes effect */
     public ?Closure $before = null;
 
@@ -39,7 +45,11 @@ final class FakeTaskProtection implements TaskProtection
         $this->before?->__invoke('protect');
 
         if ($this->deploymentBlocked) {
-            throw TaskProtectionFailed::because('DEPLOYMENT_BLOCKED');
+            throw TaskProtectionFailed::refusedBy('DEPLOYMENT_BLOCKED');
+        }
+
+        if ($this->refusedWith !== null) {
+            throw TaskProtectionFailed::refusedBy($this->refusedWith);
         }
 
         if ($this->failuresToThrow > 0) {
@@ -57,6 +67,10 @@ final class FakeTaskProtection implements TaskProtection
     public function release(): void
     {
         $this->before?->__invoke('release');
+
+        if ($this->releaseRefusedWith !== null) {
+            throw TaskProtectionFailed::refusedBy($this->releaseRefusedWith);
+        }
 
         if ($this->releaseFailuresToThrow > 0) {
             $this->releaseFailuresToThrow--;

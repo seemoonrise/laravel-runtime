@@ -44,6 +44,8 @@ final readonly class DrainCoordinatorFactory
             heartbeat: new ReadinessHeartbeat($this->readiness, $this->task, $this->log, $myRelease),
             depth: QueueDepthLine::forWorker($this->config->get('moonrise.worker.queues'), $this->queues, $this->log, $this->task, $myRelease),
             stop: $this->stop,
+            log: $this->log,
+            scaleInStuckAfterMinutes: (int) $this->config->get('moonrise.drain.scale_in_refusal_report_minutes', 10),
         );
     }
 

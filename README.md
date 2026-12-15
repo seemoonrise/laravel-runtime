@@ -1,4 +1,4 @@
-# moonrise/laravel
+# moonrise/laravel-runtime
 
 The runtime package for Laravel apps deployed with Moonrise. Moonrise runs your app on AWS (containers on ECS, and
 functions on Lambda when you ask for them) and sets everything this package needs through environment variables, so
@@ -7,11 +7,15 @@ you configure none of it by hand.
 An app deployed with Moonrise requires this package: add it with
 
 ```
-composer require moonrise/laravel
+composer require moonrise/laravel-runtime
 ```
 
 and commit `composer.json` and `composer.lock`. Moonrise's container images start the app through
 `vendor/bin/moonrise-env`, which this package installs, so a build without it is refused.
+
+This package was first published as `moonrise/laravel`. An app that still requires that name keeps working: this
+package replaces it, so Composer never installs both, and Moonrise accepts either name. To move over, run
+`composer remove moonrise/laravel && composer require moonrise/laravel-runtime`.
 
 ## What it does
 

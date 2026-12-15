@@ -1,8 +1,16 @@
 {
-    "name": "moonrise/laravel",
+    "name": "moonrise/laravel-runtime",
     "description": "Runtime glue for Laravel apps deployed with Moonrise: queue placement routing, edge origin checks and worker draining.",
     "type": "library",
     "license": "MIT",
+    "homepage": "https://github.com/seemoonrise/laravel-runtime",
+    "support": {
+        "issues": "https://github.com/seemoonrise/laravel-runtime/issues",
+        "source": "https://github.com/seemoonrise/laravel-runtime"
+    },
+    "replace": {
+        "moonrise/laravel": "self.version"
+    },
     "require": {
         "php": "^8.3",
         "async-aws/core": "^1.30",

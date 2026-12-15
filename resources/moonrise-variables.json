@@ -67,6 +67,7 @@
         { "name": "_AWS_XRAY_*", "category": "always", "setBy": ["lambda"], "reason": "Lambda's tracing daemon address." },
 
         { "name": "BREF_RUNTIME", "category": "always", "setBy": ["workload-modules"], "reason": "The Lambda module picks fpm or function per workload." },
+        { "name": "BREF_BINARY_RESPONSES", "category": "always", "setBy": ["workload-modules"], "reason": "The Lambda module has every http function send its response bodies base64, so a zip, a PDF or an image survives the Lambda response." },
         { "name": "BREF_PING_DISABLE", "category": "always", "setBy": ["image"], "reason": "Moonrise's Lambda image turns off Bref's usage ping." },
         { "name": "VIEW_COMPILED_PATH", "category": "always", "setBy": ["image"], "reason": "Moonrise's Lambda image compiles views to /tmp, because /var/task is read-only." },
         { "name": "LAMBDA_RUNTIME_DIR", "category": "always", "setBy": ["lambda"], "reason": "Lambda reserves it." },

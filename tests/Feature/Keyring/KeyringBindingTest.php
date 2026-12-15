@@ -66,7 +66,7 @@ final class KeyringBindingTest extends TestCase
     {
         $this->assertSame([
             'moonrise' => 'capabilities',
-            'runtime' => InstalledVersions::getPrettyVersion('moonrise/laravel'),
+            'runtime' => InstalledVersions::getRootPackage()['pretty_version'],
             'previousKeys' => 1,
             'guard' => true,
             'authenticateSession' => true,

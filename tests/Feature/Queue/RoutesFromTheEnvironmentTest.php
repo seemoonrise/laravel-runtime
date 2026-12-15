@@ -68,6 +68,27 @@ final class RoutesFromTheEnvironmentTest extends TestCase
     }
 
     #[Test]
+    #[DefineEnvironment('environmentRoutesWithFallback')]
+    public function a_job_for_a_queue_the_environment_does_not_list_goes_to_its_fallback_connection_under_its_own_name(): void
+    {
+        ProbeJob::dispatch()->onQueue('reports');
+        ProbeJob::dispatch()->onQueue('never-listed');
+        ProbeJob::dispatch();
+
+        $this->assertSame(['moonrise-a1-reports'], $this->recorder('lambda')->pushedQueues());
+        $this->assertSame(['never-listed', 'default'], $this->recorder('containers')->pushedQueues());
+    }
+
+    #[Test]
+    #[DefineEnvironment('environmentRoutes')]
+    public function without_a_fallback_a_queue_the_environment_does_not_list_is_unroutable(): void
+    {
+        $this->expectException(UnroutableQueue::class);
+
+        ProbeJob::dispatch()->onQueue('never-listed');
+    }
+
+    #[Test]
     public function unreadable_routes_stop_the_app_at_boot(): void
     {
         config()->set('moonrise.queues.routes', '{"routes":');
@@ -132,6 +153,14 @@ final class RoutesFromTheEnvironmentTest extends TestCase
                 'reports' => ['connection' => 'lambda', 'queue' => 'moonrise-a1-reports'],
             ],
             'fallback' => null,
+        ]));
+    }
+
+    protected function environmentRoutesWithFallback($app): void
+    {
+        $app['config']->set('moonrise.queues.routes', json_encode([
+            'routes' => ['reports' => ['connection' => 'lambda', 'queue' => 'moonrise-a1-reports']],
+            'fallback' => 'containers',
         ]));
     }
 

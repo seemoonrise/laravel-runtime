@@ -1,7 +1,7 @@
 <?php
 
 // `php artisan moonrise:capabilities`, the probe a rotation's accept step and every candidate release run on the
-// workload's image (M6-D10): one JSON line with this image's moonrise/laravel version and whether the keyring session
+// workload's image (M6-D10): one JSON line with this image's moonrise/laravel-runtime version (or moonrise/laravel's, for an app on the earlier name) and whether the keyring session
 // guard, AuthenticateSession and closure signer are the ones in effect, naming the class that is when one is not
 // (an app's own, or Laravel's while APP_PREVIOUS_KEYS is unset). Run it with the candidate's configuration: the
 // pieces are bound only while there is a previous key.
@@ -10,7 +10,6 @@
 
 namespace Moonrise\Runtime\Console;
 
-use Composer\InstalledVersions;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
 use Illuminate\Contracts\Auth\StatefulGuard;
@@ -24,6 +23,7 @@ use Moonrise\Runtime\Keyring\KeyringAuthenticateSession;
 use Moonrise\Runtime\Keyring\KeyringClosureSigner;
 use Moonrise\Runtime\Keyring\KeyringSessionGuard;
 use Moonrise\Runtime\Logging\LogLine;
+use Moonrise\Runtime\RuntimeVersion;
 
 final class CapabilitiesCommand extends Command
 {
@@ -38,7 +38,7 @@ final class CapabilitiesCommand extends Command
         $signerClass = Signed::$signer === null ? null : Signed::$signer::class;
 
         $log->write('capabilities', [
-            'runtime' => InstalledVersions::isInstalled('moonrise/laravel') ? InstalledVersions::getPrettyVersion('moonrise/laravel') : null,
+            'runtime' => RuntimeVersion::installed(),
             'previousKeys' => count(AcceptedKeys::fromConfig($config)->previous),
             'guard' => $guardClass === KeyringSessionGuard::class,
             'authenticateSession' => $middlewareClass === KeyringAuthenticateSession::class,

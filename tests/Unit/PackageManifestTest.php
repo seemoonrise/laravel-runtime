@@ -20,6 +20,36 @@ final class PackageManifestTest extends TestCase
     }
 
     #[Test]
+    public function the_package_is_named_for_the_runtime_and_replaces_its_earlier_name(): void
+    {
+        $manifest = $this->manifest();
+
+        $this->assertSame('moonrise/laravel-runtime', $manifest['name']);
+        $this->assertSame(['moonrise/laravel' => 'self.version'], $manifest['replace'] ?? null);
+    }
+
+    #[Test]
+    public function the_homepage_and_support_links_point_at_the_repository(): void
+    {
+        $manifest = $this->manifest();
+
+        $this->assertSame('https://github.com/seemoonrise/laravel-runtime', $manifest['homepage'] ?? null);
+        $this->assertSame('https://github.com/seemoonrise/laravel-runtime/issues', $manifest['support']['issues'] ?? null);
+        $this->assertSame('https://github.com/seemoonrise/laravel-runtime', $manifest['support']['source'] ?? null);
+    }
+
+    #[Test]
+    public function the_readme_installs_the_new_name_and_points_apps_on_the_earlier_one_at_it(): void
+    {
+        $readme = (string) file_get_contents($this->packagePath('README.md'));
+
+        $this->assertStringStartsWith('# moonrise/laravel-runtime', $readme);
+        $this->assertStringContainsString('composer require moonrise/laravel-runtime', $readme);
+        $this->assertDoesNotMatchRegularExpression('/composer require moonrise\/laravel(?!-runtime)/', $readme);
+        $this->assertStringContainsString('moonrise/laravel`', $readme, 'the README has one line for apps still on the earlier name');
+    }
+
+    #[Test]
     public function every_listed_launcher_exists_and_is_executable(): void
     {
         foreach ($this->manifest()['bin'] ?? [] as $binary) {

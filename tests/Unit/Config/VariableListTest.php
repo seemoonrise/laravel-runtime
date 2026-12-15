@@ -44,6 +44,7 @@ final class VariableListTest extends TestCase
     #[TestWith(['AWS_ENDPOINT_URL'])]
     #[TestWith(['AWS_ENDPOINT_URL_SSM'])]
     #[TestWith(['BREF_RUNTIME'])]
+    #[TestWith(['BREF_BINARY_RESPONSES'])]
     #[TestWith(['LAMBDA_RUNTIME_DIR'])]
     #[TestWith(['LAMBDA_TASK_ROOT'])]
     #[TestWith(['_HANDLER'])]

@@ -8,7 +8,7 @@
 // bin/moonrise-worker, the readiness round trip, the job lines and the protection gate (ProtectedPop). M6: the named
 // database, Redis and disk bindings from MOONRISE_DATABASE_*, MOONRISE_CACHE_* and MOONRISE_BUCKET_* (an app's own
 // entries win), ACL-free uploads on those buckets, the APP_KEY keyring pieces while APP_PREVIOUS_KEYS is set (an
-// app's own guard, AuthenticateSession or closure signer wins), moonrise:assets:publish, moonrise:capabilities and (R-MD-5) moonrise:queue-clear. M8:
+// app's own guard, AuthenticateSession or closure signer wins), moonrise:assets:publish, moonrise:capabilities, (R-MD-5) moonrise:queue-clear and (R90) moonrise:data:load. M8:
 // the web-ready line of each web task's first healthy /up.
 
 namespace Moonrise\Runtime;
@@ -39,6 +39,7 @@ use Illuminate\Session\Middleware\AuthenticateSession;
 use Illuminate\Support\ServiceProvider;
 use Moonrise\Runtime\Assets\AssetBucket;
 use Moonrise\Runtime\Console\CapabilitiesCommand;
+use Moonrise\Runtime\Console\DataLoadCommand;
 use Moonrise\Runtime\Console\DeadLettersCommand;
 use Moonrise\Runtime\Console\DeployCommandsCommand;
 use Moonrise\Runtime\Console\DrainCommand;
@@ -47,6 +48,7 @@ use Moonrise\Runtime\Console\PublishAssetsCommand;
 use Moonrise\Runtime\Console\QueueClearCommand;
 use Moonrise\Runtime\Console\RetryCommand as GenerationRetryCommand;
 use Moonrise\Runtime\Console\WorkCommand;
+use Moonrise\Runtime\Data\ObjectDownload;
 use Moonrise\Runtime\Drain\ConsumerReadiness;
 use Moonrise\Runtime\Drain\DrainCoordinator;
 use Moonrise\Runtime\Drain\DrainCoordinatorFactory;
@@ -107,6 +109,7 @@ final class MoonriseServiceProvider extends ServiceProvider
         $this->app->bind(ReplacesProcess::class, ProcessReplacement::class);
         $this->app->bind(CommandHandler::class, fn () => new CommandHandler($this->app['config'], $this->app->make(LogLine::class), $this->app->basePath()));
         $this->app->bind(AssetBucket::class, fn () => AssetBucket::fromConfig($this->app['config']));
+        $this->app->bind(ObjectDownload::class, fn () => ObjectDownload::forTheTaskRole($this->app['config']));
 
         $this->acceptTheWholeKeyringWhileAKeyRotates();
         $this->registerNamedBindings();
@@ -498,7 +501,7 @@ final class MoonriseServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->commands([DeployCommandsCommand::class, DrainCommand::class, WorkCommand::class, FailedJobsCommand::class, DeadLettersCommand::class, PublishAssetsCommand::class, CapabilitiesCommand::class, QueueClearCommand::class]);
+        $this->commands([DeployCommandsCommand::class, DrainCommand::class, WorkCommand::class, FailedJobsCommand::class, DeadLettersCommand::class, PublishAssetsCommand::class, CapabilitiesCommand::class, QueueClearCommand::class, DataLoadCommand::class]);
         $this->retryByGenerationWhileTheStoreKeepsThem();
     }
 

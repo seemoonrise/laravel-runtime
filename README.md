@@ -34,7 +34,8 @@ package replaces it, so Composer never installs both, and Moonrise accepts eithe
   still accepted.
 - **Failed jobs and batches.** Moonrise's own subclasses of Laravel's database failed-job provider and batch
   repository record each failure once. `moonrise:failed-jobs` lists, shows, retries or forgets failed jobs, `moonrise:dead-letters`
-  collects dead letters into them, and `moonrise:queue-clear` empties a queue a restored snapshot brought back.
+  collects dead letters into them, `moonrise:queue-clear` empties a queue a restored snapshot brought back, and `moonrise:data:load` loads a copy of the
+  Laravel Cloud database into the environment's own (refusing one that holds data without `--replace`).
 - **Lambda.** A queue handler built on `bref/laravel-bridge` (installed by Lambda apps only).
 
 ## Requirements
@@ -84,7 +85,7 @@ setting, your own config file, one of its commands, or a queue connection a push
 - Prepends four HTTP middleware: the release header on the health check, the edge-origin check, the client address taken from CloudFront, and the viewer host. Each does nothing until its setting (a release, an edge secret, a primary domain or a public URL) is present.
 - Registers named database, Redis and filesystem connections from `MOONRISE_DATABASE_*`, `MOONRISE_CACHE_*` and `MOONRISE_BUCKET_*` when those are set (none otherwise), and sends no ACL on uploads to those buckets.
 - Points the Bref queue handler at the app's SQS connection, when `bref/laravel-bridge` is installed.
-- In the console, registers `moonrise:deploy-commands`, `moonrise:drain`, `moonrise:work`, `moonrise:failed-jobs`, `moonrise:dead-letters`, `moonrise:assets:publish`, `moonrise:capabilities` and `moonrise:queue-clear`.
+- In the console, registers `moonrise:deploy-commands`, `moonrise:drain`, `moonrise:work`, `moonrise:failed-jobs`, `moonrise:dead-letters`, `moonrise:assets:publish`, `moonrise:capabilities`, `moonrise:queue-clear` and `moonrise:data:load`.
 
 ### What the package changes only when its setting is present
 

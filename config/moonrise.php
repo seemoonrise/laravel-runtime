@@ -141,4 +141,14 @@ return [
         'bucket' => env('MOONRISE_ASSETS_BUCKET'),
     ],
 
+    // R90: `moonrise:data:load`, which loads a copy of another database (the Laravel Cloud dump) into this one.
+    'data' => [
+        // Where the downloaded copy is kept while it loads (it is deleted at the end); unset means the system's temp
+        // directory.
+        'directory' => env('MOONRISE_DATA_DIRECTORY'),
+
+        // A progress line is written at most this often while the copy downloads, is checked and loads.
+        'progress_seconds' => (int) env('MOONRISE_DATA_PROGRESS_SECONDS', 5),
+    ],
+
 ];

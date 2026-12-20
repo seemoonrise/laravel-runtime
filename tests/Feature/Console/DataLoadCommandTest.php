@@ -7,6 +7,8 @@
 // config names and of cache_locks while keeping their CREATE; a size or SHA-256 mismatch, an incomplete copy, or stored
 // programs the server would refuse stop it before any statement; it counts every table and writes one result line; it
 // refuses a binding that is not MySQL or that the app's own entry overrides; its output never holds the password.
+// With --default (R91) it checks and loads the default database DB_* name, alone or behind the pointer, and refuses
+// DB_* without --default, a pgsql DB_CONNECTION, and an app default connection reaching anywhere else.
 // They run only with MOONRISE_TEST_MYSQL_{HOST,PORT,DATABASE,USERNAME,PASSWORD} set, for a scoped user granted one
 // database whose name ends in _test (every table in it is dropped), and skip otherwise.
 
@@ -347,6 +349,74 @@ final class DataLoadCommandTest extends TestCase
     }
 
     /**
+     * R91: an environment with one managed database has DB_* alone (no MOONRISE_DATABASE_* at all), as Assisty's
+     * container did in the first live rehearsal. With --default the check and the load reach it through the app's
+     * default connection; without it the loader still refuses.
+     */
+    #[Test]
+    public function with_default_it_checks_and_loads_the_one_database_db_star_names(): void
+    {
+        $this->defaultDatabaseOnly();
+        $this->sql('CREATE TABLE keep_me (id int)');
+
+        $this->assertSame(DataLoadCommand::EXIT_REFUSED, Artisan::call('moonrise:data:load', ['resource' => 'database', '--check' => true]));
+        $this->assertSame('this workload has no binding for database', $this->resultLine()['reason']);
+
+        $this->assertSame(0, Artisan::call('moonrise:data:load', ['resource' => 'database', '--check' => true, '--default' => true]));
+        $this->assertSame(['checked', $this->mysql['database'], true], [$this->resultLine()['outcome'], $this->resultLine()['database'], $this->resultLine()['empty']]);
+
+        $this->assertSame(0, $this->load(['--default' => true]));
+        $this->assertSame('loaded', $this->resultLine()['outcome']);
+        $this->assertSame(['active_users', 'cache', 'cache_locks', 'failed_jobs', 'jobs', 'migrations', 'posts', 'report_jobs', 'users'], $this->tables());
+        $this->assertStringNotContainsString($this->mysql['password'], $this->everythingPrinted());
+    }
+
+    /**
+     * R91: two or more databases write the pointer beside DB_*; --default reaches the database it names.
+     */
+    #[Test]
+    public function with_default_it_checks_the_database_the_pointer_names(): void
+    {
+        $this->defaultDatabaseOnly(['MOONRISE_DATABASE_DEFAULT' => 'database']);
+        config(['database.connections.mysql.host' => 'laravel-cloud-db.internal']);
+
+        $this->assertSame(0, Artisan::call('moonrise:data:load', ['resource' => 'database', '--check' => true, '--default' => true]));
+        $this->assertSame(['checked', $this->mysql['database']], [$this->resultLine()['outcome'], $this->resultLine()['database']], 'Moonrise\'s own connection for the pointer, not the app\'s mysql entry');
+    }
+
+    /**
+     * @return array<string, array{array<string, string>, array<string, mixed>, string}>
+     */
+    public static function unusableDefaults(): array
+    {
+        return [
+            'DB_CONNECTION pgsql' => [['DB_CONNECTION' => 'pgsql'], [], 'database is a pgsql database: Moonrise loads into MySQL only'],
+            'the default connection reaching elsewhere' => [[], ['database.connections.mysql.host' => 'laravel-cloud-db.internal'], 'database.connections.mysql, the app\'s default connection, is not one MySQL connection to DB_HOST, DB_PORT, DB_DATABASE and DB_USERNAME'],
+            'the default connection in another database' => [[], ['database.connections.mysql.database' => 'mysql'], 'database.connections.mysql, the app\'s default connection, is not one MySQL connection to DB_HOST, DB_PORT, DB_DATABASE and DB_USERNAME'],
+            'a pointer naming another database' => [['MOONRISE_DATABASE_DEFAULT' => 'reports'], [], 'database is not this workload\'s default database: MOONRISE_DATABASE_DEFAULT names another'],
+        ];
+    }
+
+    /**
+     * @param  array<string, string>  $environment
+     * @param  array<string, mixed>  $config
+     */
+    #[Test]
+    #[DataProvider('unusableDefaults')]
+    public function with_default_it_refuses_a_default_it_cannot_prove_changing_nothing(array $environment, array $config, string $reason): void
+    {
+        $this->sql('CREATE TABLE keep_me (id int)');
+        $this->defaultDatabaseOnly($environment);
+        config($config);
+
+        $this->assertSame(DataLoadCommand::EXIT_REFUSED, $this->load(['--default' => true, '--replace' => true]));
+
+        $this->assertSame(['keep_me'], $this->tables());
+        $this->assertSame([], $this->requests);
+        $this->assertSame(['refused', $reason], [$this->resultLine()['outcome'], $this->resultLine()['reason']]);
+    }
+
+    /**
      * @return array<string, array{array<string, string|null>, string}>
      */
     public static function unusableInputs(): array
@@ -452,6 +522,31 @@ final class DataLoadCommandTest extends TestCase
         $arguments = ['resource' => 'database', '--bucket' => self::BUCKET, '--key' => self::KEY, '--bytes' => (string) strlen($this->served), '--sha256' => hash('sha256', $this->served), ...$options];
 
         return Artisan::call('moonrise:data:load', array_filter($arguments, fn (mixed $value): bool => $value !== null));
+    }
+
+    /**
+     * The default database as the compiler writes it (DB_* and DB_PASSWORD, plus the pointer when given), with no
+     * named binding, and the app booted again so its config/database.php reads them.
+     *
+     * @param  array<string, string>  $changes
+     */
+    private function defaultDatabaseOnly(array $changes = []): void
+    {
+        foreach (['DRIVER', 'HOST', 'PORT', 'DATABASE', 'USERNAME', 'PASSWORD'] as $field) {
+            $this->setEnvironment("MOONRISE_DATABASE_DATABASE_{$field}", false);
+        }
+
+        $this->setEnvironmentVariables([
+            'DB_CONNECTION' => 'mysql',
+            'DB_HOST' => $this->mysql['host'],
+            'DB_PORT' => $this->mysql['port'],
+            'DB_DATABASE' => $this->mysql['database'],
+            'DB_USERNAME' => $this->mysql['username'],
+            'DB_PASSWORD' => $this->mysql['password'],
+            ...$changes,
+        ]);
+        $this->refreshApplication();
+        $this->bindTheFakes();
     }
 
     private function fixture(): string

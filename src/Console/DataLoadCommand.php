@@ -4,9 +4,12 @@
 // `php artisan moonrise:data:load {resource} --bucket=B --key=data-moves/... [--bytes=N --sha256=HEX] [--replace]` (R90):
 // a Moonrise one-off task runs it on the app image to load a copy of the Laravel Cloud database (the dump the control
 // plane's generated script made, DumpTrailer's format) into this environment's own database, which {resource} names by
-// its key. The target is that key's named binding only (MOONRISE_DATABASE_{KEY}_* or the default pointer): it refuses
-// when the workload has no binding of that name, when it is not MySQL, or when database.connections.{resource} is the
-// app's own entry reaching anywhere else, so it can never load into a database the app's DB_* happen to point at.
+// its key. LoadTarget finds and proves the target: without --default, that key's named binding only
+// (MOONRISE_DATABASE_{KEY}_* or the default pointer); with --default (the control plane's word that {resource} is the
+// environment's default database, R91), the pointer when it names {resource}, else DB_* through the app's default
+// connection. It refuses when there is no such binding, when it is not MySQL, or when the connection it would use is
+// not one plain MySQL connection reaching exactly the environment's host, port, database and username, so it never
+// loads into a database the app's own configuration points at.
 //   --check   connects, and reports the server's version, every table with whether it holds a row (SELECT 1 LIMIT 1),
 //             whether the database counts as empty (no row outside migrations and the skipped tables below), its
 //             views, the runtime's version and the free space for the download. Changes nothing, downloads nothing.
@@ -45,11 +48,11 @@ use Moonrise\Runtime\Data\DumpTrailer;
 use Moonrise\Runtime\Data\Exceptions\DataLoadRefused;
 use Moonrise\Runtime\Data\FingerprintedLines;
 use Moonrise\Runtime\Data\GzipLines;
+use Moonrise\Runtime\Data\LoadTarget;
 use Moonrise\Runtime\Data\ObjectDownload;
 use Moonrise\Runtime\Data\StatementReader;
 use Moonrise\Runtime\Data\TargetSchema;
 use Moonrise\Runtime\Logging\LogLine;
-use Moonrise\Runtime\Resources\ResourceBindings;
 use Moonrise\Runtime\RuntimeVersion;
 use PDOException;
 use ReflectionClass;
@@ -77,6 +80,7 @@ final class DataLoadCommand extends Command
     protected $signature = 'moonrise:data:load
                             {resource : The managed database\'s key, as its binding names it}
                             {--check : Report whether the database holds data, and its tables, changing nothing}
+                            {--default : The database is this environment\'s default: reach it through DB_* (or its pointer)}
                             {--bucket= : The environment\'s transfer bucket, which holds the copy}
                             {--key= : The copy\'s key in it, under data-moves/}
                             {--bytes= : The copy\'s size in bytes, when the dump reported it (otherwise S3\'s)}
@@ -175,7 +179,8 @@ final class DataLoadCommand extends Command
     }
 
     /**
-     * The binding's own connection, connected, with its current database checked.
+     * The target LoadTarget proves, connected, with its current database checked. Every database password the workload
+     * holds is scrubbed from what it prints, before anything can fail.
      *
      * @return array{TargetSchema, string}
      *
@@ -183,37 +188,19 @@ final class DataLoadCommand extends Command
      */
     private function target(Config $config, ConnectionResolverInterface $databases): array
     {
-        try {
-            $binding = ResourceBindings::fromEnvironment(getenv())->databases[$this->resource] ?? null;
-        } catch (Throwable) {
-            throw new DataLoadRefused('this workload\'s database bindings cannot be read');
+        $environment = getenv();
+
+        foreach ($environment as $name => $value) {
+            if ($name === 'DB_PASSWORD' || preg_match('/^MOONRISE_DATABASE_[A-Z0-9_]+_PASSWORD$/', (string) $name) === 1) {
+                $this->secrets[] = (string) $value;
+            }
         }
 
-        if ($binding === null) {
-            throw new DataLoadRefused("this workload has no binding for {$this->resource}");
-        }
-
-        $this->secrets[] = $binding['password'];
-
-        if ($binding['driver'] !== 'mysql') {
-            throw new DataLoadRefused("{$this->resource} is a {$binding['driver']} database: Moonrise loads into MySQL only");
-        }
-
-        $entry = $config->get("database.connections.{$this->resource}");
-
-        if (! is_array($entry) || ($entry['driver'] ?? null) !== 'mysql' || isset($entry['read']) || isset($entry['write'])) {
-            throw new DataLoadRefused("database.connections.{$this->resource} is the app's own entry, not Moonrise's binding for {$this->resource}");
-        }
-
-        $connection = $databases->connection($this->resource);
-        $reaches = [(string) $connection->getConfig('host'), (string) $connection->getConfig('port'), (string) $connection->getConfig('database'), (string) $connection->getConfig('username')];
-
-        if ($reaches !== [$binding['host'], $binding['port'], $binding['database'], $binding['username']]) {
-            throw new DataLoadRefused("database.connections.{$this->resource} is the app's own entry, not Moonrise's binding for {$this->resource}");
-        }
+        $target = LoadTarget::resolve($this->resource, (bool) $this->option('default'), $environment, $config, $databases);
+        $this->secrets = [...$this->secrets, ...$target->secrets];
 
         try {
-            return [new TargetSchema($connection->getPdo(), $binding['database']), $binding['database']];
+            return [new TargetSchema($target->connection->getPdo(), $target->database), $target->database];
         } catch (DataLoadRefused $refused) {
             throw $refused;
         } catch (Throwable $unreachable) {
